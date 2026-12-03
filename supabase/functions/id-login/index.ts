@@ -23,13 +23,15 @@ Deno.serve(async (req: Request) => {
   try {
     const raw = await req.text();
     if (raw.length > 2048) return reply(400, { error: 'invalid_request' });
-    let body: { action?: unknown; identifier?: unknown; token?: unknown; redirectTo?: unknown };
+    let body: { action?: unknown; identifier?: unknown; token?: unknown; redirectTo?: unknown; password?: unknown };
     try { body = JSON.parse(raw); } catch { return reply(400, { error: 'invalid_request' }); }
     if (!body || typeof body !== 'object') return reply(400, { error: 'invalid_request' });
     const identifier = typeof body.identifier === 'string' ? body.identifier.trim().replace(/^@/, '').toLowerCase() : '';
-    if (!/^[a-z0-9_]{3,20}$/.test(identifier) || !['send', 'verify'].includes(String(body.action))) return reply(400, { error: 'invalid_request' });
+    if (!/^[a-z0-9_]{3,20}$/.test(identifier) || !['send', 'verify', 'password'].includes(String(body.action))) return reply(400, { error: 'invalid_request' });
     const token = typeof body.token === 'string' ? body.token.trim() : '';
     if (body.action === 'verify' && !/^\d{6,8}$/.test(token)) return reply(400, { error: 'invalid_code' });
+    const password = typeof body.password === 'string' ? body.password : '';
+    if (body.action === 'password' && (password.length < 6 || password.length > 72)) return reply(401, { error: 'invalid_credentials' });
     const redirectTo = typeof body.redirectTo === 'string' ? body.redirectTo : 'https://pawtrip.expo.app';
     if (body.action === 'send' && !allowed.has(redirectTo) && redirectTo !== 'pawtrip://') return reply(400, { error: 'invalid_redirect' });
 
@@ -40,7 +42,7 @@ Deno.serve(async (req: Request) => {
     let email: string | undefined;
     if (profile) {
       const { data, error } = await admin.auth.admin.getUserById(profile.id);
-      if (error) return body.action === 'send' ? reply(200, { accepted: true }) : reply(401, { error: 'invalid_code' });
+      if (error) return body.action === 'send' ? reply(200, { accepted: true }) : reply(401, { error: body.action === 'password' ? 'invalid_credentials' : 'invalid_code' });
       email = data.user?.email;
     }
     const auth = createClient(url, anonKey, options).auth;
@@ -51,6 +53,13 @@ Deno.serve(async (req: Request) => {
       }
       // Same response for existing, unknown and temporarily rate-limited IDs.
       return reply(200, { accepted: true });
+    }
+    if (body.action === 'password') {
+      // same answer for an unknown ID and a wrong password; Auth's own rate limits apply
+      if (!email) return reply(401, { error: 'invalid_credentials' });
+      const { data, error } = await auth.signInWithPassword({ email, password });
+      if (error || !data.session) return reply(401, { error: 'invalid_credentials' });
+      return reply(200, { session: { access_token: data.session.access_token, refresh_token: data.session.refresh_token } });
     }
     if (!email) return reply(401, { error: 'invalid_code' });
     const { data, error } = await auth.verifyOtp({ email, token, type: 'email' });
