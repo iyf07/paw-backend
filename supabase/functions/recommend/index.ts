@@ -52,7 +52,7 @@ Deno.serve(async (req: Request) => {
     if (!trip || date < trip.start_date || date > trip.end_date) return reply(403, { error: 'forbidden' });
 
     const { data: cached } = await user.from('trip_recommendations').select('payload, created_at').eq('trip_id', tripId).eq('day', date).eq('lang', lang).maybeSingle();
-    if (cached && body.force !== true && Date.now() - new Date(cached.created_at).getTime() < FRESH_MS) return reply(200, { ...cached.payload, cached: true });
+    if (cached && body.force !== true && (cached.payload?.items ?? []).every((i: { place?: string }) => !!i.place) && Date.now() - new Date(cached.created_at).getTime() < FRESH_MS) return reply(200, { ...cached.payload, cached: true });
 
     // a simple guard against runaway use: generations per person per day
     const { count } = await admin.from('trip_recommendations').select('trip_id', { count: 'exact', head: true }).eq('requested_by', who.user.id).gte('created_at', new Date(Date.now() - 86_400_000).toISOString());
@@ -77,7 +77,7 @@ Deno.serve(async (req: Request) => {
     }
 
     const context = { trip_place: String(trip.place).slice(0, 80), date, weather, group_interests: interests, dogs, plan_for_the_day: plan };
-    const system = `You suggest things to do on one day of a dog-friendly group trip. Reply with JSON only. Give 3 or 4 ideas that fit the place, the weather, the group's interests and the dogs (energy, heat/cold tolerance, comfort with other dogs and people, leash recall: 1 is low and 5 is high). Prefer dog-friendly options and say why in one short sentence. Do not repeat what is already planned. Do not invent exact street addresses, opening hours or phone numbers; if you name a real, well-known place be sure it exists, otherwise describe the kind of place. Write in ${lang === 'zh' ? 'Simplified Chinese' : 'English'}. "cat" must be one of: ${CATS.join(', ')}. "when" is a short time of day like "morning", "afternoon", "evening" (in the reply language).`;
+    const system = `You suggest things to do on one day of a dog-friendly group trip. Reply with JSON only. Give 3 or 4 ideas, each at a specific, real place that can be found on a map that fit the place, the weather, the group's interests and the dogs (energy, heat/cold tolerance, comfort with other dogs and people, leash recall: 1 is low and 5 is high). Prefer dog-friendly options and say why in one short sentence. Do not repeat what is already planned. Every idea MUST name its place: "title" is the name of a real, well-known place or venue that exists in or very near the trip place (never a vague kind of place), and "place" is that venue's neighbourhood or street area with the city, e.g. "Rittenhouse Square, Philadelphia". Do not invent exact street numbers, opening hours or phone numbers. Write in ${lang === 'zh' ? 'Simplified Chinese' : 'English'}. "cat" must be one of: ${CATS.join(', ')}. "when" is a short time of day like "morning", "afternoon", "evening" (in the reply language).`;
     const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-goog-api-key': geminiKey },
@@ -86,11 +86,11 @@ Deno.serve(async (req: Request) => {
         contents: [{ role: 'user', parts: [{ text: JSON.stringify(context) }] }],
         generationConfig: {
           temperature: 0.7,
-          maxOutputTokens: 700,
+          maxOutputTokens: 900,
           responseMimeType: 'application/json',
           responseSchema: {
             type: 'OBJECT',
-            properties: { items: { type: 'ARRAY', items: { type: 'OBJECT', properties: { title: { type: 'STRING' }, why: { type: 'STRING' }, cat: { type: 'STRING', enum: CATS }, when: { type: 'STRING' } }, required: ['title', 'why', 'cat'] } } },
+            properties: { items: { type: 'ARRAY', items: { type: 'OBJECT', properties: { title: { type: 'STRING' }, why: { type: 'STRING' }, cat: { type: 'STRING', enum: CATS }, when: { type: 'STRING' }, place: { type: 'STRING' } }, required: ['title', 'why', 'cat', 'place'] } } },
             required: ['items'],
           },
         },
@@ -100,10 +100,10 @@ Deno.serve(async (req: Request) => {
     if (!res.ok) return reply(res.status === 429 ? 429 : 502, { error: res.status === 429 ? 'model_rate_limited' : 'model_error' });
     const out = await res.json();
     const text = out?.candidates?.[0]?.content?.parts?.[0]?.text ?? '';
-    let parsed: { items?: { title?: unknown; why?: unknown; cat?: unknown; when?: unknown }[] };
+    let parsed: { items?: { title?: unknown; why?: unknown; cat?: unknown; when?: unknown; place?: unknown }[] };
     try { parsed = JSON.parse(text); } catch { return reply(502, { error: 'bad_model_output' }); }
-    const list = (parsed.items ?? []).filter((i) => typeof i?.title === 'string' && typeof i?.why === 'string').slice(0, 4).map((i) => ({
-      title: String(i.title).slice(0, 80), why: String(i.why).slice(0, 180), cat: CATS.includes(String(i.cat)) ? String(i.cat) : 'sights', when: typeof i.when === 'string' ? i.when.slice(0, 24) : null,
+    const list = (parsed.items ?? []).filter((i) => typeof i?.title === 'string' && typeof i?.why === 'string' && typeof i?.place === 'string' && i.place.trim().length > 2).slice(0, 4).map((i) => ({
+      title: String(i.title).slice(0, 80), why: String(i.why).slice(0, 180), cat: CATS.includes(String(i.cat)) ? String(i.cat) : 'sights', when: typeof i.when === 'string' ? i.when.slice(0, 24) : null, place: String(i.place).trim().slice(0, 100),
     }));
     if (list.length === 0) return reply(502, { error: 'bad_model_output' });
     const payload = { items: list, model: MODEL };
