@@ -59,9 +59,11 @@ Deno.serve(async (req: Request) => {
     const { data: who } = await user.auth.getUser();
     if (!who.user) return reply(401, { error: 'unauthorized' });
 
-    // only the leader plans the trip (only the leader can confirm entries), and must be able to see it (RLS)
+    // any member of the trip can ask for a draft (everyone edits the plan), and must be able to see it (RLS)
     const { data: trip } = await user.from('trips').select('id, place, lat, lon, tz, start_date, end_date, creator_id').eq('id', tripId).maybeSingle();
-    if (!trip || trip.creator_id !== who.user.id) return reply(403, { error: 'forbidden' });
+    if (!trip) return reply(403, { error: 'forbidden' });
+    const { data: me } = await user.from('trip_members').select('user_id').eq('trip_id', tripId).eq('user_id', who.user.id).maybeSingle();
+    if (!me) return reply(403, { error: 'forbidden' });
 
     const days: string[] = [];
     for (let d = new Date(`${trip.start_date}T00:00:00Z`); d <= new Date(`${trip.end_date}T00:00:00Z`) && days.length < MAX_DAYS; d.setUTCDate(d.getUTCDate() + 1)) days.push(d.toISOString().slice(0, 10));
