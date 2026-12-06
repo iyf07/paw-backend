@@ -8,7 +8,7 @@ import { fitContext, scoreEntries } from '../_shared/fit.ts';
 // that already exist (so it never repeats them) and the member's own free-text request. Nothing is written to the trip here.
 const CATS = ['outdoors', 'food', 'coffee', 'sights', 'shopping', 'fun', 'drinks'];
 const MODEL = Deno.env.get('GEMINI_PLAN_MODEL') ?? Deno.env.get('GEMINI_MODEL') ?? 'gemini-flash-latest';
-const DAILY_GENERATIONS_PER_USER = 15;
+const DAILY_GENERATIONS_PER_USER = 60;
 const WANT = 20; // per call at most; the app asks for small batches so the first ones show quickly
 
 const keyOf = (s: string) => s.toLowerCase().normalize('NFKD').replace(/[^\p{L}\p{N}]+/gu, '');

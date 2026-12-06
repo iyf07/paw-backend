@@ -9,7 +9,7 @@ import { fitContext, scoreEntries } from '../_shared/fit.ts';
 // Nothing is written to the plan here: the app shows the draft and inserts the entries the leader accepts.
 const CATS = ['outdoors', 'food', 'coffee', 'sights', 'shopping', 'fun', 'drinks']; // stays and transit are the group's own business
 const MODEL = Deno.env.get('GEMINI_PLAN_MODEL') ?? Deno.env.get('GEMINI_MODEL') ?? 'gemini-flash-latest';
-const DAILY_GENERATIONS_PER_USER = 10;
+const DAILY_GENERATIONS_PER_USER = 30;
 const MAX_DAYS = 14;
 const MAX_PER_DAY = 6;
 const MIN_START = 6 * 60;   // nothing before 06:00

@@ -4,7 +4,7 @@ import { geminiFetch } from '../_shared/gemini.ts';
 import { fitContext } from '../_shared/fit.ts';
 
 const MODEL = Deno.env.get('GEMINI_PLAN_MODEL') ?? Deno.env.get('GEMINI_MODEL') ?? 'gemini-flash-latest';
-const DAILY_GENERATIONS_PER_USER = 15;
+const DAILY_GENERATIONS_PER_USER = 60;
 
 Deno.serve(async (req: Request) => {
   const url = Deno.env.get('SUPABASE_URL') ?? '';

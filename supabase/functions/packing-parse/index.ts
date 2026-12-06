@@ -4,7 +4,7 @@ import { geminiFetch } from '../_shared/gemini.ts';
 import { fitContext } from '../_shared/fit.ts';
 
 const MODEL = Deno.env.get('GEMINI_PLAN_MODEL') ?? Deno.env.get('GEMINI_MODEL') ?? 'gemini-flash-latest';
-const DAILY_GENERATIONS_PER_USER = 15;
+const DAILY_GENERATIONS_PER_USER = 60;
 
 const CATS = '证件, 衣物, 洗漱, 医疗, 电子设备, 狗狗用品, 食物, 户外, 其他'; // the same names in every language: the app maps them to icons and the lists stay uniform
 
