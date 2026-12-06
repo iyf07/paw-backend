@@ -32,7 +32,7 @@ Deno.serve(async (req: Request) => {
   try {
     const raw = await req.text();
     if (raw.length > 4_500_000) return reply(413, { error: 'too_large' });
-    let body: { familyId?: unknown; tripId?: unknown; text?: unknown; file?: { mime?: unknown; data?: unknown }; lang?: unknown };
+    let body: { familyId?: unknown; tripId?: unknown; toTemplate?: unknown; text?: unknown; file?: { mime?: unknown; data?: unknown }; lang?: unknown };
     try { body = JSON.parse(raw); } catch { return reply(400, { error: 'invalid_request' }); }
     const familyId = typeof body.familyId === 'string' ? body.familyId : '';
     const lang = body.lang === 'en' ? 'en' : 'zh';
@@ -83,17 +83,22 @@ Deno.serve(async (req: Request) => {
     const out = await res.json();
     let parsed: { categories?: { name?: unknown; items?: unknown }[] };
     try { parsed = JSON.parse(out?.candidates?.[0]?.content?.parts?.[0]?.text ?? ''); } catch { return reply(502, { error: 'bad_model_output' }); }
+    const both = !!tripId && body.toTemplate === true; // a typed item for the trip AND the family's template
     const { data: have } = tripId
       ? await user.from('trip_packing').select('sort').eq('trip_id', tripId).eq('family_id', familyId)
       : await user.from('family_packing').select('sort').eq('family_id', familyId);
     let sort = Math.max(0, ...(have ?? []).map((r: { sort: number }) => r.sort)) + 1;
     const rows: Record<string, unknown>[] = [];
+    const tplRows: Record<string, unknown>[] = [];
     for (const c of parsed.categories ?? []) {
       const category = typeof c?.name === 'string' ? c.name.replace(/\s+/g, ' ').trim().slice(0, 40) : '';
       if (!category || !Array.isArray(c.items)) continue;
       for (const it of c.items) {
         const label = typeof it === 'string' ? it.replace(/\s+/g, ' ').trim().slice(0, 80) : '';
-        if (label && rows.length < 300) rows.push(tripId ? { trip_id: tripId, family_id: familyId, category, label, source: 'manual', sort: sort++ } : { family_id: familyId, category, label, sort: sort++ });
+        if (!label || rows.length >= 300) continue;
+        rows.push(tripId ? { trip_id: tripId, family_id: familyId, category, label, source: both ? 'template' : 'manual', sort: sort } : { family_id: familyId, category, label, sort });
+        if (both) tplRows.push({ family_id: familyId, category, label, sort });
+        sort++;
       }
     }
     if (rows.length === 0) return reply(502, { error: 'bad_model_output' });
@@ -101,6 +106,7 @@ Deno.serve(async (req: Request) => {
       ? await user.from('trip_packing').upsert(rows, { onConflict: 'trip_id,family_id,category,label', ignoreDuplicates: true })
       : await user.from('family_packing').upsert(rows, { onConflict: 'family_id,category,label', ignoreDuplicates: true });
     if (error) return reply(500, { error: 'save_failed' });
+    if (both) await user.from('family_packing').upsert(tplRows, { onConflict: 'family_id,category,label', ignoreDuplicates: true });
     await admin.from('plan_generations').insert({ trip_id: null, requested_by: who.user.id }).then(() => {}, () => {});
     return reply(200, { added: rows.length });
   } catch {
