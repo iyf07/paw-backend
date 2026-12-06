@@ -111,7 +111,7 @@ Deno.serve(async (req: Request) => {
     const scales = 'People: morning 1=up at dawn..5=night owl; noise 1=quiet..5=lively crowds; walking 1=hates walking..5=hardcore hiker; temperature 1=loves heat..5=loves cold; pace 1=very relaxed..5=packed itinerary; spending 1=frugal..5=lavish. Dogs: energy 1=couch potato..5=very high; temp 1=feels cold easily..5=overheats easily; with_dogs / with_people 1=nervous..5=very social; alone 1=cannot be left alone..5=fine alone; car 1=carsick..5=loves rides; recall_level 1..5 off-leash reliability. A missing value is unknown: assume 3.';
     const system = `You plan a dog-friendly group trip day by day and return a draft schedule as JSON only. Write titles, "why" and "where" in ${lang === 'en' ? 'English' : 'Simplified Chinese'}. ${scales}
 Rules, in this order of priority: (1) dog safety and comfort always win: no long walks in heat for dogs with high "temp", no leaving dogs with low "alone" without a dog-friendly option, keep drives short for dogs with low "car", lots of exercise for high "energy"; (2) follow the leader_request when there is one (what to do, what to avoid, pace, budget, must-see places); (3) fit the group's combined scales, interests and diets (compromise, do not plan for one person only); (4) match the weather (indoor or shaded options on hot or rainy days).
-Schedule: 3 to ${MAX_PER_DAY} entries per day (fewer when pace is relaxed), strictly inside daily_window_min (earliest_start..latest_end), with at least 20 minutes of travel or rest between entries, meals at normal meal times, a real rest in the middle of the day for relaxed groups. "day" is the index from the days list. Times are minutes after midnight; end after start. Never overlap or duplicate what is in already_planned (those entries stay). The first day starts later and the last day ends earlier than the middle days when the group is travelling. Prefer real, well-known, dog-friendly places and areas in the destination; when you are not sure a specific business exists, name the kind of place and the neighbourhood instead of inventing a name. "where" is a short area or address hint, "why" is one short sentence about why it suits this group and its dogs. cat is one of: ${CATS.join(', ')}.`;
+Schedule: 3 to ${MAX_PER_DAY} entries per day (fewer when pace is relaxed), strictly inside daily_window_min (earliest_start..latest_end), with at least 20 minutes of travel or rest between entries, meals at normal meal times, a real rest in the middle of the day for relaxed groups. "day" is the index from the days list. Times are minutes after midnight; end after start. Never overlap or duplicate what is in already_planned (those entries stay). The first day starts later and the last day ends earlier than the middle days when the group is travelling. Prefer real, well-known, dog-friendly places and areas in the destination; only suggest places you are confident exist; never invent a name or an address. "where" is the full street address of that exact real place (number, street, city, state, ZIP), in the same city or within 30 miles of the trip place (never another city or state, never an area name or a place name alone); if you cannot give a real street address for a place, leave that place out. "why" is one short sentence about why it suits this group and its dogs. cat is one of: ${CATS.join(', ')}.`;
 
     const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent`, {
       method: 'POST',
@@ -128,7 +128,7 @@ Schedule: 3 to ${MAX_PER_DAY} entries per day (fewer when pace is relaxed), stri
             properties: { items: { type: 'ARRAY', items: { type: 'OBJECT', properties: {
               day: { type: 'INTEGER' }, title: { type: 'STRING' }, cat: { type: 'STRING', enum: CATS },
               start_min: { type: 'INTEGER' }, end_min: { type: 'INTEGER' }, why: { type: 'STRING' }, where: { type: 'STRING' },
-            }, required: ['day', 'title', 'cat', 'start_min', 'end_min', 'why'] } } },
+            }, required: ['day', 'title', 'cat', 'start_min', 'end_min', 'why', 'where'] } } },
             required: ['items'],
           },
         },
@@ -148,10 +148,12 @@ Schedule: 3 to ${MAX_PER_DAY} entries per day (fewer when pace is relaxed), stri
       .sort((a, b) => (a.day as number) - (b.day as number) || (a.start_min as number) - (b.start_min as number));
     for (const i of sorted) {
       const day = i.day as number, s = i.start_min as number, e = i.end_min as number, title = String(i.title).replace(/\s+/g, ' ').trim().slice(0, 80);
+      const where = typeof i.where === 'string' ? i.where.replace(/\s+/g, ' ').trim() : '';
+      if (where.length < 10 || !/\d/.test(where)) continue; // a street address, not a place name
       if (!title || day < 0 || day >= days.length || s < from || e > to || e <= s) continue;
       if (kept.filter((k) => k.day === day).length >= MAX_PER_DAY) continue;
       if (clash(day, s, e, busy) || clash(day, s, e, kept)) continue;
-      kept.push({ day, title, cat: CATS.includes(String(i.cat)) ? String(i.cat) : 'sights', start_min: s, end_min: e, why: typeof i.why === 'string' ? i.why.slice(0, 180) : '', where: typeof i.where === 'string' ? i.where.slice(0, 120) : '' });
+      kept.push({ day, title, cat: CATS.includes(String(i.cat)) ? String(i.cat) : 'sights', start_min: s, end_min: e, why: typeof i.why === 'string' ? i.why.slice(0, 180) : '', where: where.slice(0, 160) });
     }
     if (kept.length === 0) return reply(502, { error: 'bad_model_output' });
 
