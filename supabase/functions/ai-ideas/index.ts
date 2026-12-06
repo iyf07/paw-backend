@@ -88,6 +88,7 @@ Deno.serve(async (req: Request) => {
         generationConfig: {
           temperature: 0.9,
           maxOutputTokens: 8000,
+          thinkingConfig: { thinkingBudget: 0 }, // no hidden thinking: it only slows the answer and eats the output budget
           responseMimeType: 'application/json',
           responseSchema: {
             type: 'OBJECT',
@@ -98,7 +99,7 @@ Deno.serve(async (req: Request) => {
           },
         },
       }),
-      signal: AbortSignal.timeout(55_000),
+      signal: AbortSignal.timeout(100_000),
     });
     if (!res.ok) return reply(res.status === 429 ? 429 : 502, { error: res.status === 429 ? 'model_rate_limited' : 'model_error' });
     const out = await res.json();

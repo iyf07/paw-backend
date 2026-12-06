@@ -128,6 +128,7 @@ Schedule: 3 to ${MAX_PER_DAY} entries per day (fewer when pace is relaxed), stri
         generationConfig: {
           temperature: 0.6,
           maxOutputTokens: 8000,
+          thinkingConfig: { thinkingBudget: 0 }, // no hidden thinking: it only slows the answer and eats the output budget
           responseMimeType: 'application/json',
           responseSchema: {
             type: 'OBJECT',
@@ -139,7 +140,7 @@ Schedule: 3 to ${MAX_PER_DAY} entries per day (fewer when pace is relaxed), stri
           },
         },
       }),
-      signal: AbortSignal.timeout(55_000),
+      signal: AbortSignal.timeout(100_000),
     });
     if (!res.ok) return reply(res.status === 429 ? 429 : 502, { error: res.status === 429 ? 'model_rate_limited' : 'model_error' });
     const out = await res.json();
