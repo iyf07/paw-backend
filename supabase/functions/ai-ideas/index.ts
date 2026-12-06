@@ -11,6 +11,8 @@ const MODEL = Deno.env.get('GEMINI_PLAN_MODEL') ?? Deno.env.get('GEMINI_MODEL') 
 const DAILY_GENERATIONS_PER_USER = 60;
 const WANT = 20; // per call at most; the app asks for small batches so the first ones show quickly
 
+// the street part of an address (number + street), lower case, no punctuation
+const streetKey = (a: string) => keyOf(a.split(',')[0] ?? '');
 const keyOf = (s: string) => s.toLowerCase().normalize('NFKD').replace(/[^\p{L}\p{N}]+/gu, '');
 
 Deno.serve(async (req: Request) => {
@@ -67,12 +69,16 @@ Deno.serve(async (req: Request) => {
     }
 
     const [{ data: items }, { data: members }, { data: tdogs }, { data: seenRows }] = await Promise.all([
-      user.from('items').select('title').eq('trip_id', tripId), // every title, deleted ones too: no repeats
+      user.from('items').select('title, addr').eq('trip_id', tripId), // every title and address, deleted ones too: no repeats
       user.from('trip_members').select('profiles(interests, diet, walking, pace, spending)').eq('trip_id', tripId),
       user.from('trip_dogs').select('dogs(weight_lb, energy, temp, with_dogs, with_people, alone, car, recall_level, interests)').eq('trip_id', tripId),
       admin.from('ai_suggested').select('title_key').eq('trip_id', tripId).limit(500),
     ]);
     const have = new Set<string>([...(items ?? []).map((i: { title: string }) => keyOf(String(i.title))), ...(seenRows ?? []).map((r: { title_key: string }) => r.title_key)]);
+    // the same place under a slightly different name (one name inside the other) or at the same street address counts as already there
+    const haveAddr = new Set<string>((items ?? []).map((i: { addr?: string | null }) => streetKey(String(i.addr ?? ''))).filter((k: string) => k.length >= 6));
+    const haveKeys = [...have].filter((k) => k.length >= 4);
+    const isDup = (k: string, addr: string) => have.has(k) || haveAddr.has(streetKey(addr)) || (k.length >= 4 && haveKeys.some((h) => h.includes(k) || k.includes(h)));
     const avoid = (items ?? []).map((i: { title: string }) => String(i.title).slice(0, 60)).slice(0, 80);
     const people = (members ?? []).map((m: { profiles: Record<string, unknown> | null }) => m.profiles).filter(Boolean).slice(0, 12);
     const dogs = (tdogs ?? []).map((d: { dogs: Record<string, unknown> | null }) => d.dogs).filter(Boolean).slice(0, 6);
@@ -121,7 +127,7 @@ Deno.serve(async (req: Request) => {
       const title = i.title.replace(/\s+/g, ' ').trim().slice(0, 80);
       const where = i.where.replace(/\s+/g, ' ').trim().slice(0, 160);
       const k = keyOf(title);
-      if (!title || !k || have.has(k) || where.length < 10 || !/\d/.test(where)) continue; // new, and a street address
+      if (!title || !k || isDup(k, where) || where.length < 10 || !/\d/.test(where)) continue; // new, and a street address
       have.add(k);
       kept.push({ title, cat: CATS.includes(String(i.cat)) ? String(i.cat) : 'sights', where, why: typeof i.why === 'string' ? i.why.slice(0, 180) : '', time_note: typeof i.time_note === 'string' ? i.time_note.trim().slice(0, 120) : '' });
     }
