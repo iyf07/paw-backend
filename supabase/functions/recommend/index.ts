@@ -1,4 +1,5 @@
 import { createClient } from 'npm:@supabase/supabase-js@2.119.0';
+import { geminiFetch } from '../_shared/gemini.ts';
 
 // Day suggestions for a trip, written by Gemini. The browser sends only {tripId, date, lang}; everything the model sees is
 // read here with the caller's own permissions (RLS), so nobody can ask about a trip they are not in. No names, addresses or
@@ -83,7 +84,7 @@ Deno.serve(async (req: Request) => {
 
     const context = { trip_place: String(trip.place).slice(0, 80), date, weather, group_interests: interests, dogs, plan_for_the_day: plan, already_have_or_suggested_before_do_not_repeat: avoid };
     const system = `You suggest things to do on one day of a dog-friendly group trip. Reply with JSON only. Give 3 or 4 ideas, each at a specific, real place that can be found on a map that fit the place, the weather, the group's interests and the dogs (energy, heat/cold tolerance, comfort with other dogs and people, leash recall: 1 is low and 5 is high). Prefer dog-friendly options and say why in one short sentence. Never repeat or rename anything in already_have_or_suggested_before_do_not_repeat or plan_for_the_day: every idea must be a NEW place. Every idea MUST name its place: "title" is the name of a real, well-known place or venue that exists in or very near the trip place (never a vague kind of place), and "place" is that venue's neighbourhood or street area with the city, e.g. "Rittenhouse Square, Philadelphia". Do not invent exact street numbers, opening hours or phone numbers. Score every idea 0-10 for how well it fits THIS group (the people's interests, diets, pace, walking, spending and the dogs' traits and interests). Preferences are priorities to weigh, not strict rules, and a perfect match may not exist: include a spread of scores (also ideas that fit less well), because the people choose what to keep: an entry can score high while missing one preference. 9-10 = almost a must-go; 6-8 = a must-go when there is time; 3-5 = optional, fine when there is nothing else to do; 0-2 = not recommended, a red flag (unsafe or clearly wrong for the dogs, against a diet, a strong dislike). "score_note" is one short sentence with the main reason (for 0-2: the red flag). Write in ${lang === 'zh' ? 'Simplified Chinese' : 'English'}. "cat" must be one of: ${CATS.join(', ')}. "when" is a short time of day like "morning", "afternoon", "evening" (in the reply language).`;
-    const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent`, {
+    const res = await geminiFetch(MODEL, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-goog-api-key': geminiKey },
       body: JSON.stringify({

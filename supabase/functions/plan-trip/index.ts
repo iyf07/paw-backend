@@ -1,4 +1,5 @@
 import { createClient } from 'npm:@supabase/supabase-js@2.119.0';
+import { geminiFetch } from '../_shared/gemini.ts';
 import { fitContext, scoreEntries } from '../_shared/fit.ts';
 
 // A whole-trip draft schedule written by Gemini, for the trip leader to review and then add to the plan. The browser sends
@@ -119,7 +120,7 @@ Deno.serve(async (req: Request) => {
 Rules, in this order of priority: (1) dog safety and comfort always win: no long walks in heat for dogs with high "temp", no leaving dogs with low "alone" without a dog-friendly option, keep drives short for dogs with low "car", lots of exercise for high "energy"; (2) follow the leader_request when there is one (what to do, what to avoid, pace, budget, must-see places); (3) fit the group's combined scales, interests and diets (compromise, do not plan for one person only); (4) match the weather (indoor or shaded options on hot or rainy days).
 Schedule: 3 to ${MAX_PER_DAY} entries per day (fewer when pace is relaxed), strictly inside the window of its day in plan_only_these_days (the first day starts no earlier and the last day ends no later than its window; days not listed get nothing), with at least 20 minutes of travel or rest between entries, meals at normal meal times, a real rest in the middle of the day for relaxed groups. "day" is the index from the days list. Times are minutes after midnight; end after start. Never overlap or duplicate what is in already_planned (those entries stay). Prefer real, well-known, dog-friendly places in the destination. "title" is only the plain name of the place or of the activity itself (for example "Reading Terminal Market", "Lunch", "Dog park walk"): no adjectives, no slogans, never a name you made up for it; only suggest places you are confident exist; never invent a name or an address. "where" is the full street address of that exact real place (number, street, city, state, ZIP), in the same city or within 30 miles of the trip place (never another city or state, never an area name or a place name alone); if you cannot give a real street address for a place, leave that place out. "why" is one short sentence about why it suits this group and its dogs. cat is one of: ${CATS.join(', ')}.`;
 
-    const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent`, {
+    const res = await geminiFetch(MODEL, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-goog-api-key': geminiKey },
       body: JSON.stringify({

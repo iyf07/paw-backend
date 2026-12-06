@@ -1,5 +1,6 @@
 // A short dress guide for a trip (people and dogs), from the forecast, the place and the group's temperature preferences; stored for every member.
 import { createClient } from 'npm:@supabase/supabase-js@2.119.0';
+import { geminiFetch } from '../_shared/gemini.ts';
 import { fitContext } from '../_shared/fit.ts';
 
 const MODEL = Deno.env.get('GEMINI_PLAN_MODEL') ?? Deno.env.get('GEMINI_MODEL') ?? 'gemini-flash-latest';
@@ -58,7 +59,7 @@ Deno.serve(async (req: Request) => {
     const { people, dogs } = await fitContext(user, tripId);
     const context = { place: String(trip.place).slice(0, 80), forecast_by_day: days, people_scales_1_to_5: people, dogs_scales_1_to_5: dogs };
     const system = `You write a short dress guide for a dog-friendly group trip from its forecast, and return JSON only, in ${lang === 'en' ? 'English' : 'Simplified Chinese'}. "people": what the people should wear and bring (layers, shoes, rain gear, sun protection), judged from the real range of highs, lows and rain over all the days and the place; use the people's "temperature" scale (1=loves heat, feels the cold more; 5=loves cold, runs hot). "dogs": what the dogs need (coat or jacket when cold or wet, booties, cooling or shade and water when hot, rain gear), using their weight and "temp" scale 1=feels cold..5=overheats easily. Each is ONE short line of at most 60 characters: plain items separated by commas, no sentences, no day-by-day list.`;
-    const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent`, {
+    const res = await geminiFetch(MODEL, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-goog-api-key': geminiKey },
       body: JSON.stringify({
