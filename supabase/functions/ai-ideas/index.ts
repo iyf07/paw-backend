@@ -8,7 +8,7 @@ import { fitContext, scoreEntries } from '../_shared/fit.ts';
 const CATS = ['outdoors', 'food', 'coffee', 'sights', 'shopping', 'fun', 'drinks'];
 const MODEL = Deno.env.get('GEMINI_PLAN_MODEL') ?? Deno.env.get('GEMINI_MODEL') ?? 'gemini-flash-latest';
 const DAILY_GENERATIONS_PER_USER = 15;
-const WANT = 20;
+const WANT = 20; // per call at most; the app asks for small batches so the first ones show quickly
 
 const keyOf = (s: string) => s.toLowerCase().normalize('NFKD').replace(/[^\p{L}\p{N}]+/gu, '');
 
@@ -38,10 +38,12 @@ Deno.serve(async (req: Request) => {
   try {
     const raw = await req.text();
     if (raw.length > 2048) return reply(400, { error: 'invalid_request' });
-    let body: { tripId?: unknown; request?: unknown; lang?: unknown };
+    let body: { tripId?: unknown; request?: unknown; lang?: unknown; count?: unknown; more?: unknown };
     try { body = JSON.parse(raw); } catch { return reply(400, { error: 'invalid_request' }); }
     const tripId = typeof body.tripId === 'string' ? body.tripId : '';
     const lang = body.lang === 'en' ? 'en' : 'zh';
+    const want = Math.min(WANT, Math.max(1, Math.round(Number(body.count)) || WANT));
+    const more = body.more === true; // a later batch of the same search: not counted again
     const request = (typeof body.request === 'string' ? body.request : '').replace(/\s+/g, ' ').trim().slice(0, 600);
     if (!/^[0-9a-f-]{36}$/.test(tripId)) return reply(400, { error: 'invalid_request' });
 
@@ -57,7 +59,11 @@ Deno.serve(async (req: Request) => {
     if (!me) return reply(403, { error: 'forbidden' });
 
     const { count } = await admin.from('plan_generations').select('id', { count: 'exact', head: true }).eq('requested_by', who.user.id).gte('created_at', new Date(Date.now() - 86_400_000).toISOString());
-    if ((count ?? 0) >= DAILY_GENERATIONS_PER_USER) return reply(429, { error: 'rate_limited' });
+    if (!more && (count ?? 0) >= DAILY_GENERATIONS_PER_USER) return reply(429, { error: 'rate_limited' });
+    if (more) { // a later batch needs the first one of the same search from the last 15 minutes
+      const { count: recent } = await admin.from('plan_generations').select('id', { count: 'exact', head: true }).eq('requested_by', who.user.id).eq('trip_id', tripId).gte('created_at', new Date(Date.now() - 900_000).toISOString());
+      if ((recent ?? 0) === 0) return reply(429, { error: 'rate_limited' });
+    }
 
     const [{ data: items }, { data: members }, { data: tdogs }, { data: seenRows }] = await Promise.all([
       user.from('items').select('title').eq('trip_id', tripId), // every title, deleted ones too: no repeats
@@ -78,7 +84,7 @@ Deno.serve(async (req: Request) => {
       already_have_or_suggested_before_do_not_repeat: avoid,
       request: request || null,
     };
-    const system = `You suggest MANY different things to do on a dog-friendly group trip, as a pool the group can pick from, and return JSON only. Write "why" in ${lang === 'en' ? 'English' : 'Simplified Chinese'}. Give ${WANT} varied ideas (food, coffee, outdoors, sights, shopping, fun, drinks) that suit the people's interests, diets and pace and the dogs (dog safety and comfort first). Rules: "title" is only the plain name of the real place or of the activity itself, no adjectives, never invented; "where" is the full street address of that exact real place (number, street, city, state, ZIP) in the same city or within 30 miles of the trip place, otherwise leave the idea out; "why" is one short sentence. Anything with a specific time (an event, a market day, a class, a show, tide or sunset timing, a reservation window, opening hours that matter) MUST put that time in "time_note" (for example "Saturdays 8:00-14:00" or "Dec 6, 18:00"), in the reply language; leave "time_note" empty when the idea can be done any time.  Do not repeat or rename anything in already_have_or_suggested_before_do_not_repeat, and do not repeat yourself. Respect the member's "request" when there is one.`;
+    const system = `You suggest MANY different things to do on a dog-friendly group trip, as a pool the group can pick from, and return JSON only. Write "why" in ${lang === 'en' ? 'English' : 'Simplified Chinese'}. Give ${want} varied ideas (food, coffee, outdoors, sights, shopping, fun, drinks) that suit the people's interests, diets and pace and the dogs (dog safety and comfort first). Rules: "title" is only the plain name of the real place or of the activity itself, no adjectives, never invented; "where" is the full street address of that exact real place (number, street, city, state, ZIP) in the same city or within 30 miles of the trip place, otherwise leave the idea out; "why" is one short sentence. Anything with a specific time (an event, a market day, a class, a show, tide or sunset timing, a reservation window, opening hours that matter) MUST put that time in "time_note" (for example "Saturdays 8:00-14:00" or "Dec 6, 18:00"), in the reply language; leave "time_note" empty when the idea can be done any time.  Do not repeat or rename anything in already_have_or_suggested_before_do_not_repeat, and do not repeat yourself. Respect the member's "request" when there is one.`;
 
     const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent`, {
       method: 'POST',
@@ -125,7 +131,7 @@ Deno.serve(async (req: Request) => {
     kept.forEach((k, n) => { k.score = fits?.[n].score ?? 5; k.score_note = fits?.[n].note ?? ''; });
     kept.sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
 
-    await admin.from('plan_generations').insert({ trip_id: tripId, requested_by: who.user.id });
+    if (!more) await admin.from('plan_generations').insert({ trip_id: tripId, requested_by: who.user.id });
     await admin.from('ai_suggested').upsert(kept.map((k) => ({ trip_id: tripId, title_key: keyOf(k.title) })), { onConflict: 'trip_id,title_key', ignoreDuplicates: true });
     return reply(200, { items: kept, model: MODEL });
   } catch {
