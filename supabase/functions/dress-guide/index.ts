@@ -71,7 +71,10 @@ Deno.serve(async (req: Request) => {
       }),
       signal: AbortSignal.timeout(40_000),
     });
-    if (!res.ok) return reply(res.status === 429 ? 429 : 502, { error: res.status === 429 ? 'model_rate_limited' : 'model_error' });
+    if (!res.ok) {
+      console.error('gemini', res.status, (await res.text()).slice(0, 400)); // visible in the function logs
+      return reply(res.status === 429 ? 429 : 502, { error: res.status === 429 ? 'model_rate_limited' : 'model_error' });
+    }
     const out = await res.json();
     let parsed: { people?: unknown; dogs?: unknown };
     try { parsed = JSON.parse(out?.candidates?.[0]?.content?.parts?.[0]?.text ?? ''); } catch { return reply(502, { error: 'bad_model_output' }); }
