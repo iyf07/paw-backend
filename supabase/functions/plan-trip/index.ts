@@ -42,7 +42,7 @@ Deno.serve(async (req: Request) => {
   try {
     const raw = await req.text();
     if (raw.length > 2048) return reply(400, { error: 'invalid_request' });
-    let body: { tripId?: unknown; request?: unknown; lang?: unknown; from?: unknown; to?: unknown };
+    let body: { tripId?: unknown; request?: unknown; lang?: unknown; from?: unknown; to?: unknown; fromDay?: unknown; toDay?: unknown };
     try { body = JSON.parse(raw); } catch { return reply(400, { error: 'invalid_request' }); }
     const tripId = typeof body.tripId === 'string' ? body.tripId : '';
     const lang = body.lang === 'en' ? 'en' : 'zh';
@@ -50,7 +50,9 @@ Deno.serve(async (req: Request) => {
     // the leader's daily window (minutes after midnight): nothing is planned before "from" or after "to"
     const num = (v: unknown, d: number) => (Number.isInteger(v) ? Math.min(MAX_END, Math.max(MIN_START, v as number)) : d);
     let from = num(body.from, MIN_START), to = num(body.to, MAX_END);
-    if (to - from < 120) { from = MIN_START; to = MAX_END; }
+    if (to - from < 120 && body.fromDay == null) { from = MIN_START; to = MAX_END; }
+    const dayNo = (v: unknown) => (Number.isInteger(v) && (v as number) >= 0 ? (v as number) : null);
+    const fromDay = dayNo(body.fromDay) ?? 0;
     if (!/^[0-9a-f-]{36}$/.test(tripId)) return reply(400, { error: 'invalid_request' });
 
     const opts = { auth: { autoRefreshToken: false, persistSession: false, detectSessionInUrl: false } };
@@ -68,6 +70,9 @@ Deno.serve(async (req: Request) => {
     const days: string[] = [];
     for (let d = new Date(`${trip.start_date}T00:00:00Z`); d <= new Date(`${trip.end_date}T00:00:00Z`) && days.length < MAX_DAYS; d.setUTCDate(d.getUTCDate() + 1)) days.push(d.toISOString().slice(0, 10));
     if (days.length === 0) return reply(400, { error: 'invalid_request' });
+    const toDay = Math.min(days.length - 1, Math.max(fromDay, dayNo(body.toDay) ?? days.length - 1));
+    // the planning range: from "fromDay at from" to "toDay at to"; the days in between use a normal day
+    const windowOf = (d: number) => (d < fromDay || d > toDay ? null : { lo: d === fromDay ? from : 8 * 60, hi: d === toDay ? to : 22 * 60 });
 
     // a simple guard against runaway use: generations per person per day
     const { count } = await admin.from('plan_generations').select('id', { count: 'exact', head: true }).eq('requested_by', who.user.id).gte('created_at', new Date(Date.now() - 86_400_000).toISOString());
@@ -105,13 +110,13 @@ Deno.serve(async (req: Request) => {
       people_scales_1_to_5: people,
       dogs_scales_1_to_5: dogs,
       already_planned: existing,
-      daily_window_min: { earliest_start: from, latest_end: to },
+      plan_only_these_days: days.map((_, d) => ({ day: d, window: windowOf(d) })).filter((x) => x.window),
       leader_request: request || null,
     };
     const scales = 'People: morning 1=up at dawn..5=night owl; noise 1=quiet..5=lively crowds; walking 1=hates walking..5=hardcore hiker; temperature 1=loves heat..5=loves cold; pace 1=very relaxed..5=packed itinerary; spending 1=frugal..5=lavish. Dogs: energy 1=couch potato..5=very high; temp 1=feels cold easily..5=overheats easily; with_dogs / with_people 1=nervous..5=very social; alone 1=cannot be left alone..5=fine alone; car 1=carsick..5=loves rides; recall_level 1..5 off-leash reliability. A missing value is unknown: assume 3.';
     const system = `You plan a dog-friendly group trip day by day and return a draft schedule as JSON only. Write titles, "why" and "where" in ${lang === 'en' ? 'English' : 'Simplified Chinese'}. ${scales}
 Rules, in this order of priority: (1) dog safety and comfort always win: no long walks in heat for dogs with high "temp", no leaving dogs with low "alone" without a dog-friendly option, keep drives short for dogs with low "car", lots of exercise for high "energy"; (2) follow the leader_request when there is one (what to do, what to avoid, pace, budget, must-see places); (3) fit the group's combined scales, interests and diets (compromise, do not plan for one person only); (4) match the weather (indoor or shaded options on hot or rainy days).
-Schedule: 3 to ${MAX_PER_DAY} entries per day (fewer when pace is relaxed), strictly inside daily_window_min (earliest_start..latest_end), with at least 20 minutes of travel or rest between entries, meals at normal meal times, a real rest in the middle of the day for relaxed groups. "day" is the index from the days list. Times are minutes after midnight; end after start. Never overlap or duplicate what is in already_planned (those entries stay). The first day starts later and the last day ends earlier than the middle days when the group is travelling. Prefer real, well-known, dog-friendly places and areas in the destination; only suggest places you are confident exist; never invent a name or an address. "where" is the full street address of that exact real place (number, street, city, state, ZIP), in the same city or within 30 miles of the trip place (never another city or state, never an area name or a place name alone); if you cannot give a real street address for a place, leave that place out. "why" is one short sentence about why it suits this group and its dogs. cat is one of: ${CATS.join(', ')}.`;
+Schedule: 3 to ${MAX_PER_DAY} entries per day (fewer when pace is relaxed), strictly inside the window of its day in plan_only_these_days (the first day starts no earlier and the last day ends no later than its window; days not listed get nothing), with at least 20 minutes of travel or rest between entries, meals at normal meal times, a real rest in the middle of the day for relaxed groups. "day" is the index from the days list. Times are minutes after midnight; end after start. Never overlap or duplicate what is in already_planned (those entries stay). Prefer real, well-known, dog-friendly places in the destination. "title" is only the plain name of the place or of the activity itself (for example "Reading Terminal Market", "Lunch", "Dog park walk"): no adjectives, no slogans, never a name you made up for it; only suggest places you are confident exist; never invent a name or an address. "where" is the full street address of that exact real place (number, street, city, state, ZIP), in the same city or within 30 miles of the trip place (never another city or state, never an area name or a place name alone); if you cannot give a real street address for a place, leave that place out. "why" is one short sentence about why it suits this group and its dogs. cat is one of: ${CATS.join(', ')}.`;
 
     const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent`, {
       method: 'POST',
@@ -150,7 +155,8 @@ Schedule: 3 to ${MAX_PER_DAY} entries per day (fewer when pace is relaxed), stri
       const day = i.day as number, s = i.start_min as number, e = i.end_min as number, title = String(i.title).replace(/\s+/g, ' ').trim().slice(0, 80);
       const where = typeof i.where === 'string' ? i.where.replace(/\s+/g, ' ').trim() : '';
       if (where.length < 10 || !/\d/.test(where)) continue; // a street address, not a place name
-      if (!title || day < 0 || day >= days.length || s < from || e > to || e <= s) continue;
+      const win = windowOf(day);
+      if (!title || !win || s < win.lo || e > win.hi || e <= s) continue;
       if (kept.filter((k) => k.day === day).length >= MAX_PER_DAY) continue;
       if (clash(day, s, e, busy) || clash(day, s, e, kept)) continue;
       kept.push({ day, title, cat: CATS.includes(String(i.cat)) ? String(i.cat) : 'sights', start_min: s, end_min: e, why: typeof i.why === 'string' ? i.why.slice(0, 180) : '', where: where.slice(0, 160) });
