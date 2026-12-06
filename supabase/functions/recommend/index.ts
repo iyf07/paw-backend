@@ -7,6 +7,7 @@ const CATS = ['outdoors', 'food', 'coffee', 'sights', 'shopping', 'fun', 'drinks
 const MODEL = Deno.env.get('GEMINI_MODEL') ?? 'gemini-flash-lite-latest';
 const FRESH_MS = 6 * 3600_000; // a cached answer is reused for this long unless the caller forces a refresh
 const DAILY_GENERATIONS_PER_USER = 40;
+const keyOf = (s: string) => s.toLowerCase().normalize('NFKD').replace(/[^\p{L}\p{N}]+/gu, '');
 
 Deno.serve(async (req: Request) => {
   const url = Deno.env.get('SUPABASE_URL') ?? '';
@@ -59,11 +60,15 @@ Deno.serve(async (req: Request) => {
     if ((count ?? 0) >= DAILY_GENERATIONS_PER_USER) return reply(429, { error: 'rate_limited' });
 
     // context, all read with the caller's permissions
-    const [{ data: items }, { data: members }, { data: tdogs }] = await Promise.all([
+    const [{ data: items }, { data: members }, { data: tdogs }, { data: allItems }, { data: seenRows }] = await Promise.all([
       user.from('items').select('title, cat, date, start_min, confirmed, deleted_at').eq('trip_id', tripId).eq('date', date),
       user.from('trip_members').select('profiles(interests)').eq('trip_id', tripId),
       user.from('trip_dogs').select('dogs(weight_lb, energy, temp, with_dogs, with_people, alone, car, recall)').eq('trip_id', tripId),
+      user.from('items').select('title').eq('trip_id', tripId), // everything the trip already has (plan, ideas, deleted)
+      admin.from('ai_suggested').select('title_key').eq('trip_id', tripId).limit(500),
     ]);
+    const have = new Set<string>([...(allItems ?? []).map((i: { title: string }) => keyOf(String(i.title))), ...(seenRows ?? []).map((r: { title_key: string }) => r.title_key)]);
+    const avoid = (allItems ?? []).map((i: { title: string }) => String(i.title).slice(0, 60)).slice(0, 80);
     const interests = [...new Set((members ?? []).flatMap((m: { profiles: { interests?: string[] } | null }) => m.profiles?.interests ?? []))].slice(0, 12);
     const dogs = (tdogs ?? []).map((d: { dogs: Record<string, unknown> | null }) => d.dogs).filter(Boolean).slice(0, 6);
     const plan = (items ?? []).filter((i: { deleted_at: string | null }) => !i.deleted_at).map((i: { title: string; cat: string; start_min: number | null; confirmed: boolean }) => ({ time: i.start_min == null ? null : `${String(Math.floor(i.start_min / 60)).padStart(2, '0')}:${String(i.start_min % 60).padStart(2, '0')}`, title: String(i.title).slice(0, 60), cat: i.cat, planned: i.confirmed })).slice(0, 12);
@@ -76,8 +81,8 @@ Deno.serve(async (req: Request) => {
       } catch { /* weather is optional */ }
     }
 
-    const context = { trip_place: String(trip.place).slice(0, 80), date, weather, group_interests: interests, dogs, plan_for_the_day: plan };
-    const system = `You suggest things to do on one day of a dog-friendly group trip. Reply with JSON only. Give 3 or 4 ideas, each at a specific, real place that can be found on a map that fit the place, the weather, the group's interests and the dogs (energy, heat/cold tolerance, comfort with other dogs and people, leash recall: 1 is low and 5 is high). Prefer dog-friendly options and say why in one short sentence. Do not repeat what is already planned. Every idea MUST name its place: "title" is the name of a real, well-known place or venue that exists in or very near the trip place (never a vague kind of place), and "place" is that venue's neighbourhood or street area with the city, e.g. "Rittenhouse Square, Philadelphia". Do not invent exact street numbers, opening hours or phone numbers. Write in ${lang === 'zh' ? 'Simplified Chinese' : 'English'}. "cat" must be one of: ${CATS.join(', ')}. "when" is a short time of day like "morning", "afternoon", "evening" (in the reply language).`;
+    const context = { trip_place: String(trip.place).slice(0, 80), date, weather, group_interests: interests, dogs, plan_for_the_day: plan, already_have_or_suggested_before_do_not_repeat: avoid };
+    const system = `You suggest things to do on one day of a dog-friendly group trip. Reply with JSON only. Give 3 or 4 ideas, each at a specific, real place that can be found on a map that fit the place, the weather, the group's interests and the dogs (energy, heat/cold tolerance, comfort with other dogs and people, leash recall: 1 is low and 5 is high). Prefer dog-friendly options and say why in one short sentence. Never repeat or rename anything in already_have_or_suggested_before_do_not_repeat or plan_for_the_day: every idea must be a NEW place. Every idea MUST name its place: "title" is the name of a real, well-known place or venue that exists in or very near the trip place (never a vague kind of place), and "place" is that venue's neighbourhood or street area with the city, e.g. "Rittenhouse Square, Philadelphia". Do not invent exact street numbers, opening hours or phone numbers. Write in ${lang === 'zh' ? 'Simplified Chinese' : 'English'}. "cat" must be one of: ${CATS.join(', ')}. "when" is a short time of day like "morning", "afternoon", "evening" (in the reply language).`;
     const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-goog-api-key': geminiKey },
@@ -102,11 +107,12 @@ Deno.serve(async (req: Request) => {
     const text = out?.candidates?.[0]?.content?.parts?.[0]?.text ?? '';
     let parsed: { items?: { title?: unknown; why?: unknown; cat?: unknown; when?: unknown; place?: unknown }[] };
     try { parsed = JSON.parse(text); } catch { return reply(502, { error: 'bad_model_output' }); }
-    const list = (parsed.items ?? []).filter((i) => typeof i?.title === 'string' && typeof i?.why === 'string' && typeof i?.place === 'string' && i.place.trim().length > 2).slice(0, 4).map((i) => ({
+    const list = (parsed.items ?? []).filter((i) => typeof i?.title === 'string' && typeof i?.why === 'string' && typeof i?.place === 'string' && i.place.trim().length > 2 && !have.has(keyOf(String(i.title)))).slice(0, 4).map((i) => ({
       title: String(i.title).slice(0, 80), why: String(i.why).slice(0, 180), cat: CATS.includes(String(i.cat)) ? String(i.cat) : 'sights', when: typeof i.when === 'string' ? i.when.slice(0, 24) : null, place: String(i.place).trim().slice(0, 100),
     }));
     if (list.length === 0) return reply(502, { error: 'bad_model_output' });
     const payload = { items: list, model: MODEL };
+    await admin.from('ai_suggested').upsert(list.map((i) => ({ trip_id: tripId, title_key: keyOf(i.title) })), { onConflict: 'trip_id,title_key', ignoreDuplicates: true });
     await admin.from('trip_recommendations').upsert({ trip_id: tripId, day: date, lang, payload, requested_by: who.user.id, created_at: new Date().toISOString() });
     return reply(200, { ...payload, cached: false });
   } catch {
