@@ -32,10 +32,11 @@ Deno.serve(async (req: Request) => {
   try {
     const raw = await req.text();
     if (raw.length > 4_500_000) return reply(413, { error: 'too_large' });
-    let body: { familyId?: unknown; text?: unknown; file?: { mime?: unknown; data?: unknown }; lang?: unknown };
+    let body: { familyId?: unknown; tripId?: unknown; text?: unknown; file?: { mime?: unknown; data?: unknown }; lang?: unknown };
     try { body = JSON.parse(raw); } catch { return reply(400, { error: 'invalid_request' }); }
     const familyId = typeof body.familyId === 'string' ? body.familyId : '';
     const lang = body.lang === 'en' ? 'en' : 'zh';
+    const tripId = typeof body.tripId === 'string' && /^[0-9a-f-]{36}$/.test(body.tripId) ? body.tripId : null; // with a trip, the items go onto that trip's list instead of the template
     const text = typeof body.text === 'string' ? body.text.slice(0, 12000) : '';
     const mime = typeof body.file?.mime === 'string' ? body.file.mime : '';
     const data = typeof body.file?.data === 'string' ? body.file.data : '';
@@ -53,7 +54,12 @@ Deno.serve(async (req: Request) => {
     const { count } = await admin.from('plan_generations').select('id', { count: 'exact', head: true }).eq('requested_by', who.user.id).gte('created_at', new Date(Date.now() - 86_400_000).toISOString());
     if ((count ?? 0) >= DAILY_GENERATIONS_PER_USER) return reply(429, { error: 'rate_limited' });
 
-    const system = `You turn a packing checklist (pasted text, a photo or a PDF) into clean JSON, in ${lang === 'en' ? 'English' : 'Simplified Chinese'} unless the list itself is in another language (then keep its language). Group every item into a few clear categories (for example documents, clothing, toiletries, health and medicine, electronics, dog gear, dog food, food and drinks, outdoors, car) and use the list's own headings when it has them. One item per entry: a short plain name (at most 40 characters), no quantities unless they matter, no duplicates. Ignore anything that is not something to pack. Keep the original order inside a category.`;
+    const [{ data: tplCats }, { data: tripCats }] = await Promise.all([
+      user.from('family_packing').select('category').eq('family_id', familyId),
+      tripId ? user.from('trip_packing').select('category').eq('trip_id', tripId).eq('family_id', familyId) : Promise.resolve({ data: [] as { category: string }[] }),
+    ]);
+    const existing = [...new Set([...(tplCats ?? []), ...(tripCats ?? [])].map((r: { category: string }) => r.category))].slice(0, 30);
+    const system = `You turn a packing checklist (pasted text, a photo or a PDF) into clean JSON, in ${lang === 'en' ? 'English' : 'Simplified Chinese'} unless the list itself is in another language (then keep its language). Group every item into a few clear categories (for example documents, clothing, toiletries, health and medicine, electronics, dog gear, dog food, food and drinks, outdoors, car) and use the list's own headings when it has them. One item per entry: a short plain name (at most 40 characters), no quantities unless they matter, no duplicates. Ignore anything that is not something to pack. Keep the original order inside a category. Categories already in use: ${JSON.stringify(existing)}; put an item in one of them whenever it fits (for a single item, choose by what the item is), and only make a new category when none fits; new category names are always in ${lang === 'en' ? 'English' : 'Simplified Chinese'}.`;
     const parts: unknown[] = [];
     if (okMime && data && mime !== 'text/plain') parts.push({ inlineData: { mimeType: mime, data } });
     const fromFile = mime === 'text/plain' && data ? atob(data).slice(0, 12000) : '';
@@ -77,19 +83,23 @@ Deno.serve(async (req: Request) => {
     const out = await res.json();
     let parsed: { categories?: { name?: unknown; items?: unknown }[] };
     try { parsed = JSON.parse(out?.candidates?.[0]?.content?.parts?.[0]?.text ?? ''); } catch { return reply(502, { error: 'bad_model_output' }); }
-    const { data: have } = await user.from('family_packing').select('category, sort').eq('family_id', familyId);
+    const { data: have } = tripId
+      ? await user.from('trip_packing').select('sort').eq('trip_id', tripId).eq('family_id', familyId)
+      : await user.from('family_packing').select('sort').eq('family_id', familyId);
     let sort = Math.max(0, ...(have ?? []).map((r: { sort: number }) => r.sort)) + 1;
-    const rows: { family_id: string; category: string; label: string; sort: number }[] = [];
+    const rows: Record<string, unknown>[] = [];
     for (const c of parsed.categories ?? []) {
       const category = typeof c?.name === 'string' ? c.name.replace(/\s+/g, ' ').trim().slice(0, 40) : '';
       if (!category || !Array.isArray(c.items)) continue;
       for (const it of c.items) {
         const label = typeof it === 'string' ? it.replace(/\s+/g, ' ').trim().slice(0, 80) : '';
-        if (label && rows.length < 300) rows.push({ family_id: familyId, category, label, sort: sort++ });
+        if (label && rows.length < 300) rows.push(tripId ? { trip_id: tripId, family_id: familyId, category, label, source: 'manual', sort: sort++ } : { family_id: familyId, category, label, sort: sort++ });
       }
     }
     if (rows.length === 0) return reply(502, { error: 'bad_model_output' });
-    const { error } = await user.from('family_packing').upsert(rows, { onConflict: 'family_id,category,label', ignoreDuplicates: true });
+    const { error } = tripId
+      ? await user.from('trip_packing').upsert(rows, { onConflict: 'trip_id,family_id,category,label', ignoreDuplicates: true })
+      : await user.from('family_packing').upsert(rows, { onConflict: 'family_id,category,label', ignoreDuplicates: true });
     if (error) return reply(500, { error: 'save_failed' });
     await admin.from('plan_generations').insert({ trip_id: null, requested_by: who.user.id }).then(() => {}, () => {});
     return reply(200, { added: rows.length });
