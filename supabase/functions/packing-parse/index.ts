@@ -6,6 +6,8 @@ import { fitContext } from '../_shared/fit.ts';
 const MODEL = Deno.env.get('GEMINI_PLAN_MODEL') ?? Deno.env.get('GEMINI_MODEL') ?? 'gemini-flash-latest';
 const DAILY_GENERATIONS_PER_USER = 15;
 
+const CATS = '证件, 衣物, 洗漱, 医疗, 电子设备, 狗狗用品, 食物, 户外, 其他'; // the same names in every language: the app maps them to icons and the lists stay uniform
+
 Deno.serve(async (req: Request) => {
   const url = Deno.env.get('SUPABASE_URL') ?? '';
   const anonKey = Deno.env.get('SUPABASE_ANON_KEY') ?? '';
@@ -59,7 +61,7 @@ Deno.serve(async (req: Request) => {
       tripId ? user.from('trip_packing').select('category').eq('trip_id', tripId).eq('family_id', familyId) : Promise.resolve({ data: [] as { category: string }[] }),
     ]);
     const existing = [...new Set([...(tplCats ?? []), ...(tripCats ?? [])].map((r: { category: string }) => r.category))].slice(0, 30);
-    const system = `You turn a packing checklist (pasted text, a photo or a PDF) into clean JSON, in ${lang === 'en' ? 'English' : 'Simplified Chinese'} unless the list itself is in another language (then keep its language). Group every item into a few clear categories (for example documents, clothing, toiletries, health and medicine, electronics, dog gear, dog food, food and drinks, outdoors, car) and use the list's own headings when it has them. One item per entry: a short plain name (at most 40 characters), no quantities unless they matter, no duplicates. Ignore anything that is not something to pack. Keep the original order inside a category. Categories already in use: ${JSON.stringify(existing)}; put an item in one of them whenever it fits (for a single item, choose by what the item is), and only make a new category when none fits; keep category names as short as possible (one or two words, such as 证件, 衣物, 洗护, 药品, 电子, 狗狗, 食物, 户外, or Docs, Clothes, Health), but never force a name that would be unclear; new category names are always in ${lang === 'en' ? 'English' : 'Simplified Chinese'}.`;
+    const system = `You turn a packing checklist (pasted text, a photo or a PDF) into clean JSON, in ${lang === 'en' ? 'English' : 'Simplified Chinese'} unless the list itself is in another language (then keep its language). Put every item into exactly one of these fixed categories (use these exact names): ${CATS}. Ignore the list's own headings; choose by what the item is. One item per entry: a short plain name (at most 40 characters), no quantities unless they matter, no duplicates. Ignore anything that is not something to pack. Keep the original order inside a category. For a single typed item, choose by what the item is.`;
     const parts: unknown[] = [];
     if (okMime && data && mime !== 'text/plain') parts.push({ inlineData: { mimeType: mime, data } });
     const fromFile = mime === 'text/plain' && data ? atob(data).slice(0, 12000) : '';
