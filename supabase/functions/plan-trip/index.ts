@@ -1,4 +1,5 @@
 import { createClient } from 'npm:@supabase/supabase-js@2.119.0';
+import { fitContext, scoreEntries } from '../_shared/fit.ts';
 
 // A whole-trip draft schedule written by Gemini, for the trip leader to review and then add to the plan. The browser sends
 // {tripId, request, lang}; everything the model sees is read here with the caller's own permissions (RLS), so nobody can ask
@@ -14,7 +15,7 @@ const MIN_START = 6 * 60;   // nothing before 06:00
 const MAX_END = 23 * 60;    // nothing after 23:00
 
 type Item = { type: string; title: string; cat: string | null; date: string | null; start_min: number | null; end_min: number | null; confirmed: boolean; stay_from: string | null; stay_to: string | null; deleted_at: string | null };
-type Draft = { day?: unknown; title?: unknown; cat?: unknown; start_min?: unknown; end_min?: unknown; why?: unknown; where?: unknown; score?: unknown; score_note?: unknown };
+type Draft = { day?: unknown; title?: unknown; cat?: unknown; start_min?: unknown; end_min?: unknown; why?: unknown; where?: unknown };
 
 Deno.serve(async (req: Request) => {
   const url = Deno.env.get('SUPABASE_URL') ?? '';
@@ -116,7 +117,6 @@ Deno.serve(async (req: Request) => {
     const scales = 'People: morning 1=up at dawn..5=night owl; noise 1=quiet..5=lively crowds; walking 1=hates walking..5=hardcore hiker; temperature 1=loves heat..5=loves cold; pace 1=very relaxed..5=packed itinerary; spending 1=frugal..5=lavish. Dogs: energy 1=couch potato..5=very high; temp 1=feels cold easily..5=overheats easily; with_dogs / with_people 1=nervous..5=very social; alone 1=cannot be left alone..5=fine alone; car 1=carsick..5=loves rides; recall_level 1..5 off-leash reliability. A missing value is unknown: assume 3.';
     const system = `You plan a dog-friendly group trip day by day and return a draft schedule as JSON only. Write titles, "why" and "where" in ${lang === 'en' ? 'English' : 'Simplified Chinese'}. ${scales}
 Rules, in this order of priority: (1) dog safety and comfort always win: no long walks in heat for dogs with high "temp", no leaving dogs with low "alone" without a dog-friendly option, keep drives short for dogs with low "car", lots of exercise for high "energy"; (2) follow the leader_request when there is one (what to do, what to avoid, pace, budget, must-see places); (3) fit the group's combined scales, interests and diets (compromise, do not plan for one person only); (4) match the weather (indoor or shaded options on hot or rainy days).
-Score every entry 0-10 for how well it fits THIS group (the people's interests, diets, pace, walking, spending and the dogs' traits and interests). Preferences are priorities to weigh, not strict rules, and a perfect match may not exist: include a spread of scores (also ideas that fit less well), because the people choose what to keep: an entry can score high while missing one preference. 9-10 = almost a must-go; 6-8 = a must-go when there is time; 3-5 = optional, fine when there is nothing else to do; 0-2 = not recommended, a red flag (unsafe or clearly wrong for the dogs, against a diet, a strong dislike). "score_note" is one short sentence with the main reason (for 0-2: the red flag).
 Schedule: 3 to ${MAX_PER_DAY} entries per day (fewer when pace is relaxed), strictly inside the window of its day in plan_only_these_days (the first day starts no earlier and the last day ends no later than its window; days not listed get nothing), with at least 20 minutes of travel or rest between entries, meals at normal meal times, a real rest in the middle of the day for relaxed groups. "day" is the index from the days list. Times are minutes after midnight; end after start. Never overlap or duplicate what is in already_planned (those entries stay). Prefer real, well-known, dog-friendly places in the destination. "title" is only the plain name of the place or of the activity itself (for example "Reading Terminal Market", "Lunch", "Dog park walk"): no adjectives, no slogans, never a name you made up for it; only suggest places you are confident exist; never invent a name or an address. "where" is the full street address of that exact real place (number, street, city, state, ZIP), in the same city or within 30 miles of the trip place (never another city or state, never an area name or a place name alone); if you cannot give a real street address for a place, leave that place out. "why" is one short sentence about why it suits this group and its dogs. cat is one of: ${CATS.join(', ')}.`;
 
     const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent`, {
@@ -134,8 +134,8 @@ Schedule: 3 to ${MAX_PER_DAY} entries per day (fewer when pace is relaxed), stri
             type: 'OBJECT',
             properties: { items: { type: 'ARRAY', items: { type: 'OBJECT', properties: {
               day: { type: 'INTEGER' }, title: { type: 'STRING' }, cat: { type: 'STRING', enum: CATS },
-              start_min: { type: 'INTEGER' }, end_min: { type: 'INTEGER' }, why: { type: 'STRING' }, where: { type: 'STRING' }, score: { type: 'INTEGER' }, score_note: { type: 'STRING' },
-            }, required: ['day', 'title', 'cat', 'start_min', 'end_min', 'why', 'where', 'score', 'score_note'] } } },
+              start_min: { type: 'INTEGER' }, end_min: { type: 'INTEGER' }, why: { type: 'STRING' }, where: { type: 'STRING' },
+            }, required: ['day', 'title', 'cat', 'start_min', 'end_min', 'why', 'where'] } } },
             required: ['items'],
           },
         },
@@ -149,23 +149,24 @@ Schedule: 3 to ${MAX_PER_DAY} entries per day (fewer when pace is relaxed), stri
     try { parsed = JSON.parse(text); } catch { return reply(502, { error: 'bad_model_output' }); }
 
     // never trust the model: keep only sane entries, no overlaps (with the plan or each other), a cap per day
-    const kept: { day: number; title: string; cat: string; start_min: number; end_min: number; why: string; where: string; score: number; score_note: string }[] = [];
+    const kept: { day: number; title: string; cat: string; start_min: number; end_min: number; why: string; where: string; score?: number; score_note?: string }[] = [];
     const clash = (day: number, a: number, b: number, list: { day: number; start_min: number; end_min: number }[]) => list.some((o) => o.day === day && o.start_min < b && a < o.end_min);
     const sorted = (parsed.items ?? []).filter((i) => Number.isInteger(i?.day) && Number.isInteger(i?.start_min) && Number.isInteger(i?.end_min) && typeof i?.title === 'string')
       .sort((a, b) => (a.day as number) - (b.day as number) || (a.start_min as number) - (b.start_min as number));
     for (const i of sorted) {
       const day = i.day as number, s = i.start_min as number, e = i.end_min as number, title = String(i.title).replace(/\s+/g, ' ').trim().slice(0, 80);
       const where = typeof i.where === 'string' ? i.where.replace(/\s+/g, ' ').trim() : '';
-      const score = Number.isInteger(i.score) ? Math.min(10, Math.max(0, i.score as number)) : -1;
-      if (score < 0) continue; // every entry comes with its score; the leader unticks what does not fit
       if (where.length < 10 || !/\d/.test(where)) continue; // a street address, not a place name
       const win = windowOf(day);
       if (!title || !win || s < win.lo || e > win.hi || e <= s) continue;
       if (kept.filter((k) => k.day === day).length >= MAX_PER_DAY) continue;
       if (clash(day, s, e, busy) || clash(day, s, e, kept)) continue;
-      kept.push({ day, title, cat: CATS.includes(String(i.cat)) ? String(i.cat) : 'sights', start_min: s, end_min: e, why: typeof i.why === 'string' ? i.why.slice(0, 180) : '', where: where.slice(0, 160), score, score_note: typeof i.score_note === 'string' ? i.score_note.slice(0, 200) : '' });
+      kept.push({ day, title, cat: CATS.includes(String(i.cat)) ? String(i.cat) : 'sights', start_min: s, end_min: e, why: typeof i.why === 'string' ? i.why.slice(0, 180) : '', where: where.slice(0, 160) });
     }
     if (kept.length === 0) return reply(502, { error: 'bad_model_output' });
+    const { people: ppl, dogs: dgs } = await fitContext(user, tripId);
+    const fits = await scoreEntries({ geminiKey, model: MODEL, lang, place: String(trip.place), people: ppl, dogs: dgs, entries: kept.map((k) => ({ title: k.title, cat: k.cat, address: k.where, note: k.why })) });
+    kept.forEach((k, n) => { k.score = fits?.[n].score ?? 5; k.score_note = fits?.[n].note ?? ''; });
 
     await admin.from('plan_generations').insert({ trip_id: tripId, requested_by: who.user.id });
     return reply(200, { items: kept, days, model: MODEL });

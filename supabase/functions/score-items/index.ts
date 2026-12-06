@@ -1,4 +1,5 @@
 import { createClient } from 'npm:@supabase/supabase-js@2.119.0';
+import { fitContext, scoreEntries } from '../_shared/fit.ts';
 
 // Scores the entries a trip already has (0-10) against the group's and the dogs' preferences, with Gemini, and stores the score
 // and a one-line reason on each entry. Nothing is removed: the members decide what to keep. The browser sends {tripId, request, lang}; everything the model sees is read here with the caller's own permissions (RLS).
@@ -54,49 +55,15 @@ Deno.serve(async (req: Request) => {
     const { count } = await admin.from('plan_generations').select('id', { count: 'exact', head: true }).eq('requested_by', who.user.id).gte('created_at', new Date(Date.now() - 86_400_000).toISOString());
     if ((count ?? 0) >= DAILY_GENERATIONS_PER_USER) return reply(429, { error: 'rate_limited' });
 
-    const [{ data: items }, { data: members }, { data: tdogs }] = await Promise.all([
-      user.from('items').select('id, title, cat, addr, notes, type').eq('trip_id', tripId).is('deleted_at', null).not('type', 'in', '(stay,transit)').limit(60),
-      user.from('trip_members').select('profiles(interests, diet, walking, pace, spending, noise, morning)').eq('trip_id', tripId),
-      user.from('trip_dogs').select('dogs(weight_lb, energy, temp, with_dogs, with_people, alone, car, recall_level, interests)').eq('trip_id', tripId),
-    ]);
+    const { data: items } = await user.from('items').select('id, title, cat, addr, notes, type').eq('trip_id', tripId).is('deleted_at', null).not('type', 'in', '(stay,transit)').limit(60);
     const list = (items ?? []) as { id: string; title: string; cat: string | null; addr: string; notes: string }[];
     if (list.length === 0) return reply(200, { scored: 0 });
-    const people = (members ?? []).map((m: { profiles: Record<string, unknown> | null }) => m.profiles).filter(Boolean).slice(0, 12);
-    const dogs = (tdogs ?? []).map((d: { dogs: Record<string, unknown> | null }) => d.dogs).filter(Boolean).slice(0, 6);
-    const context = {
-      place: String(trip.place).slice(0, 80),
-      people_scales_1_to_5: people,
-      dogs_scales_1_to_5: dogs,
-      entries: list.map((i, n) => ({ n, title: String(i.title).slice(0, 80), cat: i.cat, address: String(i.addr ?? '').slice(0, 120), note: String(i.notes ?? '').slice(0, 160) })),
-    };
-    const system = `You audit the entries of a dog-friendly group trip against the group's preferences and return JSON only. Write "note" in ${lang === 'en' ? 'English' : 'Simplified Chinese'}. People: morning 1=up at dawn..5=night owl; noise 1=quiet..5=lively; walking 1=hates..5=hardcore hiker; pace 1=relaxed..5=packed; spending 1=frugal..5=lavish. Dogs: energy 1=couch potato..5=very high; temp 1=feels cold..5=overheats easily; with_dogs / with_people 1=nervous..5=very social; alone 1=cannot be left alone..5=fine; car 1=carsick..5=loves rides. Missing = unknown, assume 3. Score every entry 0-10 for how well it fits THIS group. Preferences are priorities to weigh, not strict rules: an entry can score high while missing one preference. 9-10 = almost a must-go; 6-8 = a must-go when there is time; 3-5 = optional, fine when there is nothing else to do; 0-2 = not recommended, a red flag (unsafe or clearly wrong for the dogs, against a diet, a strong dislike). "note" is one short sentence with the main reason (for 0-2: the red flag). Return one result per entry, keyed by its "n".`;
-    const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': geminiKey },
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: system }] },
-        contents: [{ role: 'user', parts: [{ text: JSON.stringify(context) }] }],
-        generationConfig: {
-          temperature: 0.2,
-          maxOutputTokens: 6000,
-          thinkingConfig: { thinkingBudget: 0 }, // no hidden thinking: it only slows the answer and eats the output budget
-          responseMimeType: 'application/json',
-          responseSchema: { type: 'OBJECT', properties: { results: { type: 'ARRAY', items: { type: 'OBJECT', properties: { n: { type: 'INTEGER' }, score: { type: 'INTEGER' }, note: { type: 'STRING' } }, required: ['n', 'score', 'note'] } } }, required: ['results'] },
-        },
-      }),
-      signal: AbortSignal.timeout(100_000),
-    });
-    if (!res.ok) return reply(res.status === 429 ? 429 : 502, { error: res.status === 429 ? 'model_rate_limited' : 'model_error' });
-    const out = await res.json();
-    let parsed: { results?: { n?: unknown; score?: unknown; note?: unknown }[] };
-    try { parsed = JSON.parse(out?.candidates?.[0]?.content?.parts?.[0]?.text ?? ''); } catch { return reply(502, { error: 'bad_model_output' }); }
-
+    const { people, dogs } = await fitContext(user, tripId);
+    const fits = await scoreEntries({ geminiKey, model: MODEL, lang, place: String(trip.place), people, dogs, entries: list.map((i) => ({ title: String(i.title), cat: i.cat, address: String(i.addr ?? ''), note: String(i.notes ?? '') })) });
+    if (!fits) return reply(502, { error: 'model_error' });
     let scored = 0;
-    for (const r of parsed.results ?? []) {
-      if (!Number.isInteger(r?.n) || !Number.isInteger(r?.score)) continue;
-      const it = list[r.n as number];
-      if (!it) continue;
-      const { error } = await admin.from('items').update({ fit_score: Math.min(10, Math.max(0, r.score as number)), fit_note: typeof r.note === 'string' ? r.note.slice(0, 200) : null }).eq('id', it.id).eq('trip_id', tripId);
+    for (let n = 0; n < list.length; n++) {
+      const { error } = await admin.from('items').update({ fit_score: fits[n].score, fit_note: fits[n].note || null }).eq('id', list[n].id).eq('trip_id', tripId);
       if (!error) scored += 1;
     }
     if (scored === 0) return reply(502, { error: 'bad_model_output' });
